@@ -41,6 +41,36 @@ This project demonstrates a complete, containerized data pipeline for collecting
   ```
 - once you run the above command `docker compose`, it will create Kafka, Zookeeper and MySQL. The MySQL exposed port from `3306 -> 3307`. You need carefully, configure for back-edn API in Python to interact with MySQL
 
+- ### Create a kafka topic (Manual)
+
+  - From command prompt/terminal login to kafka container
+    ```bash
+        docker exec -it <CONTAINER_ID> bash
+    ```
+  - Create a topic
+    ```bash
+    kafka-topics.sh --bootstrap-server localhost:9092 --create --topic github-issues  --replication-factor 1 --partitions 1 || echo "Topic may already exist"
+    ```
+  - List all & describe the topic
+
+    ```bash
+    kafka-topics.sh --bootstrap-server localhost:9092 --list
+
+    kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic github-issues
+    ```
+
+  - Produce a message to the topic (after running the `github_producer.py`)
+
+    ```bash
+    kafka-console-producer.sh --bootstrap-server localhost:9092 --topic github-issues --from-beginning --max-messages 1 --property print.timestamp=true --property print.key=true
+    ```
+
+  - Inspect end offsets (fast)
+
+    ```bash
+    kafka-run-class.sh kafka.tools.GetOffsetShell --bootstrap-server localhost:9092 --topic github-issues --time -1
+    ```
+
 ### 2. Provision AWS Resources with Terraform
 
 - Install Terraform: Terraform Installation as per your OS.
