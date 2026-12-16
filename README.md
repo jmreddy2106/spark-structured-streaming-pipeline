@@ -37,8 +37,16 @@ This project demonstrates a complete, containerized data pipeline for collecting
 - Start Other Images:
   ```bash
     cd docker-img
+    cp .env.example .env     # local test values; .env is git-ignored
     docker compose up -d
   ```
+- Export the same MySQL password for the Python scripts (they fail fast if it is missing):
+  ```bash
+    export MYSQL_PASSWORD=password          # Mac/Linux
+    $env:MYSQL_PASSWORD = "password"        # Windows PowerShell
+  ```
+  Optional: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (default `mock` for LocalStack) and `GITHUB_TOKEN` (raises the GitHub API rate limit). See `docker-img/.env.example`.
+- If you used an older checkout, run `docker compose down` first so MySQL re-creates the `issues` table with the new primary key `(id, program_name)`.
 - once you run the above command `docker compose`, it will create Kafka, Zookeeper and MySQL. The MySQL exposed port from `3306 -> 3307`. You need carefully, configure for back-edn API in Python to interact with MySQL
 
 - ### Create a kafka topic (Manual)
@@ -163,6 +171,8 @@ To run PySpark job, follow below step up.
   ```
   python flask_app.py
   ```
+- Endpoints: `GET /issues` (rows from MySQL) and `GET /health`. Database errors return 503/500 instead of a stack trace.
+- Run the tests: `pip install pytest` then `python -m pytest tests`
 
 ### 💻 Frontend Dashboard
 
@@ -187,7 +197,8 @@ To run PySpark job, follow below step up.
 
 ### 📂 Directory Structure
 
-    ├── docker-img/           # Docker Compose files
+    ├── docker-img/           # docker-compose.yml, init.sql, .env.example
+    ├── tests/                # pytest tests (Flask API)
     ├── terraforms/           # Terraform scripts
     ├── react-dashboard/      # Frontend React app
     ├── github_producer.py    # GitHub Kafka producer
@@ -200,5 +211,7 @@ To run PySpark job, follow below step up.
 ### 📣 Notes
 
 - Recommended to use .myenv for your virtual environments to easily ignore them via .gitignore.
+- Configuration and secrets: never commit `.env`. `docker-img/.env.example` holds safe local test values only; use a secrets manager outside local development.
+- Re-running is safe: the consumer commits Kafka offsets only after the S3 upload and writes deterministic object keys, and the Spark job upserts into MySQL on the key `(id, program_name)`.
 - LocalStack provides a cost-effective testing environment without deploying to AWS.
 - Offset Explorer is optional but helpful for inspecting Kafka messages.

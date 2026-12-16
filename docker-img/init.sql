@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS issues (
-  id BIGINT PRIMARY KEY,
+  id BIGINT NOT NULL,
   title TEXT,
-  program_name VARCHAR(250)
+  program_name VARCHAR(250) NOT NULL,
+  PRIMARY KEY (id, program_name)
 );
