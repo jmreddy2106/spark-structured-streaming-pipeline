@@ -13,4 +13,7 @@ def get_issues():
     cursor.execute("SELECT * FROM issues;")
     rows = cursor.fetchall()
     return jsonify([{"id": r[0], "title": r[1], "program_name": r[2]} for r in rows])
-app.run(port=5000)
+
+
+if __name__ == "__main__":
+    app.run(port=5000)
