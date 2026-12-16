@@ -1,53 +1,73 @@
 import json
+import logging
+import os
+import signal
+
 import boto3
 from kafka import KafkaConsumer
-from datetime import datetime
-import uuid
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("kafka_to_s3")
 
 # --- CONFIGURATION ---
 KAFKA_TOPIC = "github-issues"
-KAFKA_BOOTSTRAP_SERVERS = "localhost:9092"
+KAFKA_BOOTSTRAP_SERVERS = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+KAFKA_GROUP_ID = "github-issues-s3-lander"
 
 S3_BUCKET = "github-pipeline-bucket"
 S3_PREFIX = "issues/"  # S3 folder
 LOCALSTACK_ENDPOINT = "http://localhost:4566"
-AWS_ACCESS_KEY = "mock"
-AWS_SECRET_KEY = "mock"
+AWS_ACCESS_KEY = os.environ.get("AWS_ACCESS_KEY_ID", "mock")
+AWS_SECRET_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "mock")
 
-# --- S3 CLIENT ---
-s3 = boto3.client(
-    "s3",
-    endpoint_url=LOCALSTACK_ENDPOINT,
-    aws_access_key_id=AWS_ACCESS_KEY,
-    aws_secret_access_key=AWS_SECRET_KEY,
-    region_name="us-east-1"
-)
+running = True
 
-# --- KAFKA CONSUMER ---
-consumer = KafkaConsumer(
-    KAFKA_TOPIC,
-    bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
-    value_deserializer=lambda v: json.loads(v.decode("utf-8")),
-    auto_offset_reset="earliest",
-    enable_auto_commit=False
-)
 
-print(f"Listening to topic '{KAFKA_TOPIC}'...")
+def _stop(signum, frame):
+    global running
+    running = False
 
-for message in consumer:
-    issue = message.value
 
-    # Construct file name and content
-    file_id = f"{uuid.uuid4().hex}.json"
-    s3_key = f"{S3_PREFIX}{file_id}"
-    json_data = json.dumps(issue, indent=2)
+def main():
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
 
-    # Upload to S3 (LocalStack)
-    response = s3.put_object(
-        Bucket=S3_BUCKET,
-        Key=s3_key,
-        Body=json_data,
-        ContentType="application/json"
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=LOCALSTACK_ENDPOINT,
+        aws_access_key_id=AWS_ACCESS_KEY,
+        aws_secret_access_key=AWS_SECRET_KEY,
+        region_name="us-east-1",
     )
-    
-    print(f"✅ Uploaded: {s3_key}")
+    consumer = KafkaConsumer(
+        KAFKA_TOPIC,
+        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+        group_id=KAFKA_GROUP_ID,
+        value_deserializer=lambda v: json.loads(v.decode("utf-8")),
+        auto_offset_reset="earliest",
+        enable_auto_commit=False,
+        consumer_timeout_ms=1000,  # lets the loop notice a shutdown request
+    )
+    log.info("Listening to topic '%s'...", KAFKA_TOPIC)
+    try:
+        while running:
+            for message in consumer:
+                # Deterministic key: a redelivered message overwrites itself, no duplicates.
+                s3_key = f"{S3_PREFIX}{message.topic}-{message.partition}-{message.offset}.json"
+                s3.put_object(
+                    Bucket=S3_BUCKET,
+                    Key=s3_key,
+                    Body=json.dumps(message.value, indent=2),
+                    ContentType="application/json",
+                )
+                consumer.commit()  # commit only after the object is stored
+                log.info("Uploaded: %s", s3_key)
+                if not running:
+                    break
+    finally:
+        consumer.close()
+        log.info("Consumer closed")
+
+
+if __name__ == "__main__":
+    main()

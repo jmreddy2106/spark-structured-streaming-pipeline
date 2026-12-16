@@ -1,3 +1,5 @@
+import os
+
 import findspark
 findspark.init()
 
@@ -111,8 +113,8 @@ issue_schema = StructType([
 spark = SparkSession.builder \
     .appName("S3ToMySQL") \
     .config("spark.hadoop.fs.s3a.endpoint", "http://localhost:4566") \
-    .config("spark.hadoop.fs.s3a.access.key", "mock") \
-    .config("spark.hadoop.fs.s3a.secret.key", "mock") \
+    .config("spark.hadoop.fs.s3a.access.key", os.environ.get("AWS_ACCESS_KEY_ID", "mock")) \
+    .config("spark.hadoop.fs.s3a.secret.key", os.environ.get("AWS_SECRET_ACCESS_KEY", "mock")) \
     .config("spark.hadoop.fs.s3a.path.style.access", "true") \
     .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem") \
     .config("spark.hadoop.fs.s3a.connection.ssl.enabled", "false") \
@@ -121,9 +123,13 @@ spark = SparkSession.builder \
 # Read all JSON files under the 'issues' prefix
 raw_df = spark.read.option("multiline", "true").schema(issue_schema).json("s3a://github-pipeline-bucket/issues/*.json")
 
-exploded_df = raw_df.select("id", "title", explode("labels").alias("label")).select ("id", "title",col("label.name").alias("program_name"))
-
-
+exploded_df = (
+    raw_df.select("id", "title", explode("labels").alias("label"))
+    .select("id", "title", col("label.name").alias("program_name"))
+    .where(col("program_name").isNotNull())
+    # Primary key is (id, program_name): drop repeats so one run cannot collide with itself.
+    .dropDuplicates(["id", "program_name"])
+)
 
 # Write to local filesystem partitioned by label name
 #exploded_df.write \
@@ -135,19 +141,37 @@ exploded_df = raw_df.select("id", "title", explode("labels").alias("label")).sel
 
 exploded_df.show()
 
-## 1. Load existing IDs from MySQL
+UPSERT_SQL = (
+    "INSERT INTO issues (id, title, program_name) VALUES (%s, %s, %s) "
+    "ON DUPLICATE KEY UPDATE title = VALUES(title)"
+)
 
-exploded_df.write \
-    .format("jdbc") \
-    .option("url", "jdbc:mysql://localhost:3307/github") \
-    .option("driver", "com.mysql.cj.jdbc.Driver") \
-    .option("dbtable", "issues") \
-    .option("user", "root") \
-    .option("password", "password") \
-    .mode("append") \
-    .save()
 
-print("ℹ️ Database table updated...!")
+def upsert_partition(rows):
+    """Upsert one partition. Re-running the job updates rows instead of failing on duplicate keys."""
+    import mysql.connector  # imported here so it resolves on the executor
+
+    batch = [(r["id"], r["title"], r["program_name"]) for r in rows]
+    if not batch:
+        return
+    conn = mysql.connector.connect(
+        user=os.environ.get("MYSQL_USER", "root"),
+        password=os.environ["MYSQL_PASSWORD"],
+        host=os.environ.get("MYSQL_HOST", "localhost"),
+        port=int(os.environ.get("MYSQL_PORT", "3307")),
+        database=os.environ.get("MYSQL_DATABASE", "github"),
+    )
+    try:
+        cursor = conn.cursor()
+        cursor.executemany(UPSERT_SQL, batch)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+os.environ["MYSQL_PASSWORD"]  # fail fast on the driver before any work starts
+exploded_df.foreachPartition(upsert_partition)
+
+print("Database table updated.")
 
 spark.stop()
-
